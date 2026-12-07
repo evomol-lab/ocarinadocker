@@ -99,27 +99,24 @@ fields, adjust the number of parallel processes and run.
 
 ## Graphical interface
 
-```
-┌─ Configuration ──────────────────────────────────────────────────┐
-│ Open Babel executables:     [/usr/bin              ] [Browse]  OK│
-│ Vina executables:           [/usr/bin              ] [Browse]  OK│
-│ File with SMILES codes:     [.../ligands.smi       ] [Browse]  OK│
-│ Prepared receptor (.pdbqt): [...receptor.pdbqt     ] [Browse]  OK│
-│ Vina configuration:         [.../dock1.conf        ] [Browse]  OK│
-│ Output directory:           [.../VS                ] [Browse]  OK│
-│ Parallel processes:  [ 4 ▲▼]  (available cores: 24)              │
-└──────────────────────────────────────────────────────────────────┘
-[Run screening] [Stop] [Export CSV]  ▓▓▓▓▓░░░  processing 18/100
+<p align="center">
+  <img src="OcarinaDocker1-0.png" alt="OcarinaDocker 1.0 graphical interface" width="800">
+</p>
 
-┌ Results ┬ Log ─────────────────────────────────────────────────┐
-│ Rank │  #  │ Ligand            │ Score (kcal/mol) │ SMILES      │
-│   1  │  2  │ flavone_X         │     -9.464       │ CN1CCN(CC1)…│
-│   2  │  4  │ chalcone_Y        │     -8.687       │ OC1=CC(O)=C…│
-│   3  │  1  │ artemisinin_like  │     -8.105       │ CC1=CC2=C(C…│
-│   4  │  5  │ lig_5             │     -7.924       │ Oc1ccc(cc1)…│
-│   -  │  3  │ bad_molecule      │     failed       │ THIS###NOT##│
-└────────────────────────────────────────────────────────────────┘
-```
+*OcarinaDocker 1.0 after screening the 100 example ligands in `ligands.smi`
+against `dock1.receptor.pdbqt`, with 16 parallel processes (124 s on a 24-core
+machine).*
+
+The window has three parts:
+
+- **Configuration** — the six fields described in
+  [Configuration](#configuration), each with a *Browse...* button, plus the
+  number of parallel processes.
+- **Action bar** — *Run screening*, *Stop*, *Export CSV*, a progress bar and a
+  status line (`processing 18/100`, `finished: 100/100 ok in 124s`).
+- **Results / Log tabs** — the ranked table of ligands, and a per-ligand log.
+
+Details:
 
 - **`OK` / `!` markers** next to each field check in real time whether the
   binary is executable and whether the file exists. The screening will not
@@ -281,8 +278,9 @@ GUI can be read by `./ocarinadocker.sh --table` without conversion, and vice ver
 ## Performance
 
 Each ligand is independent, so parallelism scales almost linearly. With 24
-cores, use somewhere between 12 and 20 processes: a library of about a
-thousand molecules finishes in a few minutes instead of hours.
+cores, use somewhere between 12 and 20 processes. As a reference, the 100
+example ligands in `ligands.smi` take about 2 minutes (124 s) with 16
+processes on a 24-core machine.
 
 In the GUI, the spinbox arrows stop at the machine's core count. On a shared
 server, leave some headroom for other users.
