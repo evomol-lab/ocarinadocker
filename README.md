@@ -123,9 +123,12 @@ Details:
   start while any field shows `!`.
 - **The table fills live**, one row per molecule as its docking finishes — no
   need to wait for the whole batch.
-- **Column headers are clickable** to re-sort (score, name, index, SMILES);
+- **Column headers are clickable** to re-sort (score, Δ, name, index, SMILES);
   clicking again reverses the order. The `Rank` column always reflects the
   position by score, even when the table is sorted by another column.
+- **The `Δ last-best` column** shows the spread of scores between the
+  best and the last pose of each ligand (see
+  [Score delta between poses](#score-delta-between-poses)).
 - **The three best poses** are highlighted in green; failures in red and at
   the end of the ordering.
 - **The Stop button** terminates the running Vina processes (interrupted in
@@ -162,13 +165,13 @@ Details:
 The results table looks like this:
 
 ```
-#      LIGAND                          SCORE    RANK
-----------------------------------------------------
-2      flavone_X                      -9.464       1
-4      chalcone_Y                     -8.687       2
-1      artemisinin_like               -8.105       3
-5      lig_5                          -7.924       4
-3      bad_molecule                       NA       5
+#      LIGAND                          SCORE     DELTA    RANK
+--------------------------------------------------------------
+2      flavone_X                      -9.464     2.871       1
+4      chalcone_Y                     -8.687     1.954       2
+1      artemisinin_like               -8.105     2.410       3
+5      lig_5                          -7.924     0.836       4
+3      bad_molecule                       NA        NA       5
 
 total: 5  |  ok: 4  |  failed: 1  |  best score: -9.464 kcal/mol
 ```
@@ -251,7 +254,25 @@ num_modes = 10
 1. `obabel -ismi ... -omol2 --gen3D` — generates the 3D structure
 2. `obabel ... -opdbqt -p 7.4` — converts to PDBQT, protonating at pH 7.4
 3. `vina --config ... --receptor ... --ligand ...` — runs the docking
-4. The score is read from the `REMARK VINA RESULT` line of the best pose
+4. The score is read from the `REMARK VINA RESULT` line of the best pose,
+   and the delta from the scores of the best and the last pose
+
+### Score delta between poses
+
+Vina writes up to `num_modes` poses per ligand, ordered from best to worst. The
+**delta** column is the score of the last pose minus the score of the best
+pose (in kcal/mol, always ≥ 0):
+
+```
+delta = score(last pose) - score(best pose)
+```
+
+`energy_range` in the Vina config (3 kcal/mol in `dock1.conf`) is the
+*maximum* difference Vina allows between the best and the worst pose it
+writes, so the delta is never larger than that. It is often smaller: if Vina
+finds fewer distinct poses than `num_modes`, or the poses it finds are close in
+energy, the spread shrinks. A small delta means the poses found have similar
+scores; a delta close to `energy_range` means the scores are spread out.
 
 If any step fails, the ligand is recorded as `NA` / `failed` and the screening
 **continues** with the rest — one invalid SMILES does not bring down the batch.
@@ -264,14 +285,16 @@ In the output directory (`VS/` by default):
 
 | File | Contents |
 |---|---|
-| `scores.tsv` | results as TSV: index, name, score, SMILES |
-| `results.csv` | export sorted by score, with a rank column |
+| `scores.tsv` | results as TSV: index, name, score, SMILES, delta |
+| `results.csv` | export sorted by score, with rank and delta columns |
 | `<n>-docked.pdbqt` | docking poses, for inspection in PyMOL/Chimera |
 | `<n>.log` | full Open Babel and Vina output for that ligand |
 | `<n>.smi`, `<n>.mol2`, `<n>.pdbqt` | preparation intermediates |
 
 `scores.tsv` uses the same format in both interfaces: a screening run in the
 GUI can be read by `./ocarinadocker.sh --table` without conversion, and vice versa.
+Files from earlier versions, without the delta column, still load; their
+delta shows as `NA`.
 
 ---
 

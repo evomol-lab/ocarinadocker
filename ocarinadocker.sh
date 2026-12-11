@@ -138,10 +138,11 @@ validate() { # validate -> 0 if ready to run
 
 # ------------------------------------------------------------- one ligand ----
 # Processes line N of the SMILES file: 3D -> pdbqt -> docking -> score.
-# Writes a line "idx<TAB>name<TAB>score<TAB>smiles" to the scores file.
+# Writes a line "idx<TAB>name<TAB>score<TAB>smiles<TAB>delta" to the scores file,
+# where delta is the score of the last pose minus that of the best pose.
 process_ligand() {
     local n="$1"
-    local babel vina line smi name base log energy
+    local babel vina line smi name base log energy delta
     babel="$(bin_babel "$BABEL_DIR")" || return 1
     vina="$(bin_vina "$VINA_DIR")"    || return 1
 
@@ -158,22 +159,27 @@ process_ligand() {
     printf '%s\t%s\n' "$smi" "$name" > "${base}.smi"
 
     if ! "$babel" -ismi "${base}.smi" -omol2 -O "${base}.mol2" --gen3D >>"$log" 2>&1; then
-        printf '%s\t%s\t%s\t%s\n' "$n" "$name" "NA" "$smi" >> "$SCORES_FILE"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$name" "NA" "$smi" "NA" >> "$SCORES_FILE"
         return 1
     fi
     if ! "$babel" "${base}.mol2" -opdbqt -O "${base}.pdbqt" -p 7.4 >>"$log" 2>&1; then
-        printf '%s\t%s\t%s\t%s\n' "$n" "$name" "NA" "$smi" >> "$SCORES_FILE"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$name" "NA" "$smi" "NA" >> "$SCORES_FILE"
         return 1
     fi
     if ! "$vina" --config "$VINA_CONF" --receptor "$RECEPTOR" \
                  --ligand "${base}.pdbqt" --out "${base}-docked.pdbqt" >>"$log" 2>&1; then
-        printf '%s\t%s\t%s\t%s\n' "$n" "$name" "NA" "$smi" >> "$SCORES_FILE"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$name" "NA" "$smi" "NA" >> "$SCORES_FILE"
         return 1
     fi
 
-    energy="$(awk '/^REMARK VINA RESULT/ {print $4; exit}' "${base}-docked.pdbqt")"
+    # best pose = first REMARK VINA RESULT; delta = last pose - best pose
+    read -r energy delta < <(awk '
+        /^REMARK VINA RESULT/ { v = $4; if (!k++) b = v }
+        END { if (k) printf "%s %.3f\n", b, v - b; else print "NA NA" }
+    ' "${base}-docked.pdbqt")
     [[ -n "$energy" ]] || energy="NA"
-    printf '%s\t%s\t%s\t%s\n' "$n" "$name" "$energy" "$smi" >> "$SCORES_FILE"
+    [[ -n "$delta"  ]] || delta="NA"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$name" "$energy" "$smi" "$delta" >> "$SCORES_FILE"
 }
 
 # -------------------------------------------------------------------- run ----
@@ -232,9 +238,9 @@ table() {
     fi
 
     local width=${1:-25}
-    printf '%s%-5s  %-*s  %10s  %6s%s\n' \
-        "$C_TITLE" "#" "$width" "LIGAND" "SCORE" "RANK" "$C_OFF"
-    printf '%s\n' "$(printf '%.0s-' $(seq 1 $(( 5 + 2 + width + 2 + 10 + 2 + 6 ))))"
+    printf '%s%-5s  %-*s  %10s  %8s  %6s%s\n' \
+        "$C_TITLE" "#" "$width" "LIGAND" "SCORE" "DELTA" "RANK" "$C_OFF"
+    printf '%s\n' "$(printf '%.0s-' $(seq 1 $(( 5 + 2 + width + 2 + 10 + 2 + 8 + 2 + 6 ))))"
 
     # sort by score (more negative = better); NA at the end
     sort -t$'\t' -k3,3g "$file" \
@@ -246,7 +252,8 @@ table() {
             if (length(name) > w) name = substr(name, 1, w-1) "~"
             color = (rank <= 3 && $3 != "NA") ? ok : ""
             reset = (color != "") ? off : ""
-            printf "%s%-5s  %-*s  %10s  %6s%s\n", color, $1, w, name, $3, rank, reset
+            delta = ($5 != "") ? $5 : "NA"
+            printf "%s%-5s  %-*s  %10s  %8s  %6s%s\n", color, $1, w, name, $3, delta, rank, reset
         }'
 
     local n_ok n_na best
@@ -261,10 +268,10 @@ export_csv() {
     local file="${OUTPUT_DIR}/scores.tsv" out="${OUTPUT_DIR}/results.csv"
     [[ -s "$file" ]] || { warn "No results to export."; return 1; }
     {
-        echo "rank,index,ligand,score_kcal_mol,smiles"
+        echo "rank,index,ligand,score_kcal_mol,delta_kcal_mol,smiles"
         sort -t$'\t' -k3,3g "$file" \
         | awk -v FS='\t' '$3!="NA"' \
-        | awk -v FS='\t' '{ printf "%d,%s,\"%s\",%s,\"%s\"\n", ++r, $1, $2, $3, $4 }'
+        | awk -v FS='\t' '{ printf "%d,%s,\"%s\",%s,%s,\"%s\"\n", ++r, $1, $2, $3, ($5 != "" ? $5 : "NA"), $4 }'
     } > "$out"
     ok "Exported: $out"
 }

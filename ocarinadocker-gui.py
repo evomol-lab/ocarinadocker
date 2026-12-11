@@ -25,11 +25,14 @@ from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 from tkinter.scrolledtext import ScrolledText
 
 VERSION = "1.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONF_FILE = BASE_DIR / ".ocarinadocker.conf"
+LOGO_FILE = BASE_DIR / "OcarinaDocker.png"
+LOGO_HEIGHT = 120  # pixels
 OLD_CONF_FILE = BASE_DIR / ".screenador.conf"
 
 KEYS = ("BABEL_DIR", "VINA_DIR", "SMILES", "RECEPTOR", "VINA_CONF", "OUTPUT_DIR", "JOBS")
@@ -124,6 +127,37 @@ def read_ligands(filename):
     return out
 
 
+def fmt(value):
+    """Formats a score in kcal/mol with 3 decimals, or NA when missing."""
+    return "NA" if value is None else f"{value:.3f}"
+
+
+def load_logo(height):
+    """Loads the OcarinaDocker logo scaled to about `height` pixels tall.
+
+    Uses Pillow for smooth resizing when it is installed; otherwise falls back
+    to Tk's own PNG support with integer subsampling. Returns None if the logo
+    is missing or cannot be read, so the GUI still opens without it.
+    """
+    if not LOGO_FILE.is_file():
+        return None
+    try:
+        from PIL import Image, ImageTk
+        img = Image.open(LOGO_FILE)
+        width = round(img.width * height / img.height)
+        return ImageTk.PhotoImage(img.resize((width, height), Image.LANCZOS))
+    except ImportError:
+        pass
+    except Exception:  # noqa: BLE001 - a broken logo must not stop the GUI
+        return None
+    try:
+        img = tk.PhotoImage(file=str(LOGO_FILE))
+        factor = max(1, round(img.height() / height))
+        return img.subsample(factor, factor)
+    except tk.TclError:
+        return None
+
+
 # --------------------------------------------------------------- GUI -----
 class App(ttk.Frame):
     def __init__(self, master):
@@ -142,8 +176,9 @@ class App(ttk.Frame):
         master.columnconfigure(0, weight=1)
         master.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(3, weight=1)
 
+        self._build_header()
         self._build_config()
         self._build_actions()
         self._build_tabs()
@@ -155,9 +190,29 @@ class App(ttk.Frame):
         self.after(100, self._drain_queue)
 
     # ------------------------------------------------------------ widgets --
+    def _build_header(self):
+        header = ttk.Frame(self, padding=(0, 0, 0, 8))
+        header.grid(row=0, column=0)
+
+        self.logo = load_logo(LOGO_HEIGHT)
+        if self.logo is not None:
+            ttk.Label(header, image=self.logo).pack()
+
+        # description, with the program names in bold
+        line = ttk.Frame(header)
+        line.pack(pady=(4, 0))
+        base = "TkDefaultFont"
+        bold = tkfont.nametofont("TkDefaultFont").copy()
+        bold.configure(weight="bold")
+        self._bold_font = bold
+        for text, font in (("Molecular docking virtual screening with ", base),
+                           ("Open Babel", bold), (" + ", base),
+                           ("AutoDock Vina", bold), (".", base)):
+            ttk.Label(line, text=text, font=font, padding=0).pack(side="left")
+
     def _build_config(self):
         box = ttk.LabelFrame(self, text="Configuration", padding=8)
-        box.grid(row=0, column=0, sticky="ew")
+        box.grid(row=1, column=0, sticky="ew")
         box.columnconfigure(1, weight=1)
 
         self.marks = {}
@@ -192,7 +247,7 @@ class App(ttk.Frame):
 
     def _build_actions(self):
         bar = ttk.Frame(self, padding=(0, 8))
-        bar.grid(row=1, column=0, sticky="ew")
+        bar.grid(row=2, column=0, sticky="ew")
         bar.columnconfigure(3, weight=1)
 
         self.bt_run = ttk.Button(bar, text="Run screening",
@@ -212,16 +267,18 @@ class App(ttk.Frame):
 
     def _build_tabs(self):
         tabs = ttk.Notebook(self)
-        tabs.grid(row=2, column=0, sticky="nsew")
+        tabs.grid(row=3, column=0, sticky="nsew")
 
         # --- results table
         frame = ttk.Frame(tabs, padding=4)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
-        columns = ("rank", "idx", "name", "score", "smiles")
+        columns = ("rank", "idx", "name", "score", "delta", "smiles")
         titles = {"rank": "Rank", "idx": "#", "name": "Ligand",
-                  "score": "Score (kcal/mol)", "smiles": "SMILES"}
-        widths = {"rank": 55, "idx": 55, "name": 190, "score": 120, "smiles": 420}
+                  "score": "Score (kcal/mol)", "delta": "Δ last-best",
+                  "smiles": "SMILES"}
+        widths = {"rank": 55, "idx": 55, "name": 170, "score": 120,
+                  "delta": 100, "smiles": 380}
         self.table = ttk.Treeview(frame, columns=columns, show="headings",
                                   selectmode="extended")
         for col in columns:
@@ -383,6 +440,8 @@ class App(ttk.Frame):
         return code == 0
 
     def _one_ligand(self, n, smi, name, output, babel, vina, receptor, conf):
+        """Docks one ligand. Returns (best_score, delta) or (None, None) on failure,
+        where delta is the score of the last pose minus that of the best pose."""
         base = output / str(n)
         (output / f"{n}.smi").write_text(f"{smi}\t{name}\n")
         with open(base.with_suffix(".log"), "w") as log_fh:
@@ -397,16 +456,17 @@ class App(ttk.Frame):
             ]
             for cmd in steps:
                 if not self._exec(cmd, log_fh):
-                    return None
+                    return None, None
         docked = output / f"{n}-docked.pdbqt"
         try:
             with open(docked, errors="replace") as fh:
-                for line in fh:
-                    if line.startswith("REMARK VINA RESULT"):
-                        return float(line.split()[3])
+                poses = [float(line.split()[3]) for line in fh
+                         if line.startswith("REMARK VINA RESULT")]
         except (OSError, ValueError, IndexError):
-            return None
-        return None
+            return None, None
+        if not poses:
+            return None, None
+        return poses[0], poses[-1] - poses[0]
 
     def _work(self, ligands, jobs, output, babel, vina, receptor, conf):
         start = time.time()
@@ -416,20 +476,20 @@ class App(ttk.Frame):
         def task(item):
             n, smi, name = item
             if self.stop_event.is_set():
-                return (n, name, None, smi, True)
+                return (n, name, None, smi, None, True)
             try:
-                score = self._one_ligand(n, smi, name, output, babel, vina,
-                                         receptor, conf)
+                score, delta = self._one_ligand(n, smi, name, output, babel,
+                                                vina, receptor, conf)
             except Exception as e:  # noqa: BLE001 - don't bring down the batch
                 self.queue.put(("log", f"[{n}] unexpected error: {e}"))
-                score = None
-            return (n, name, score, smi, False)
+                score, delta = None, None
+            return (n, name, score, smi, delta, False)
 
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            for n, name, score, smi, skipped in pool.map(task, ligands):
+            for n, name, score, smi, delta, skipped in pool.map(task, ligands):
                 done += 1
                 if not skipped:
-                    self.queue.put(("result", (n, name, score, smi)))
+                    self.queue.put(("result", (n, name, score, smi, delta)))
                     state = f"{score:.3f}" if score is not None else "failed"
                     self.queue.put(("log", f"[{n}] {name}: {state}"))
                 self.queue.put(("progress", done))
@@ -470,13 +530,15 @@ class App(ttk.Frame):
 
     def _sort_key(self, col):
         def key(r):
-            n, name, score, smi = r
+            n, name, score, smi, delta = r
             if col == "idx":
                 return (0, n)
             if col == "name":
                 return (0, name.lower())
             if col == "smiles":
                 return (0, smi)
+            if col == "delta":
+                return (1, 0) if delta is None else (0, delta)
             # score / rank: failures always at the end
             return (1, 0) if score is None else (0, score)
         return key
@@ -496,13 +558,13 @@ class App(ttk.Frame):
         rank = {r[0]: i + 1 for i, r in enumerate(by_score)}
 
         self.table.delete(*self.table.get_children())
-        for n, name, score, smi in data:
+        for n, name, score, smi, delta in data:
             if score is None:
-                values = ("-", n, name, "failed", smi)
+                values = ("-", n, name, "failed", "", smi)
                 tags = ("failed",)
             else:
                 pos = rank[n]
-                values = (pos, n, name, f"{score:.3f}", smi)
+                values = (pos, n, name, f"{score:.3f}", fmt(delta), smi)
                 tags = ("top",) if pos <= 3 else ()
             self.table.insert("", "end", values=values, tags=tags)
 
@@ -514,9 +576,8 @@ class App(ttk.Frame):
         """Writes in the same format used by ocarinadocker.sh."""
         try:
             with open(self._tsv_file(), "w") as fh:
-                for n, name, score, smi in sorted(self.results):
-                    value = f"{score:.3f}" if score is not None else "NA"
-                    fh.write(f"{n}\t{name}\t{value}\t{smi}\n")
+                for n, name, score, smi, delta in sorted(self.results):
+                    fh.write(f"{n}\t{name}\t{fmt(score)}\t{smi}\t{fmt(delta)}\n")
         except OSError as e:
             self._write_log(f"warning: could not write scores.tsv: {e}")
 
@@ -531,7 +592,10 @@ class App(ttk.Frame):
                     continue
                 n, name, value, smi = parts[0], parts[1], parts[2], parts[3]
                 score = None if value == "NA" else float(value)
-                self.results.append((int(n), name, score, smi))
+                # older files have no 5th column (delta)
+                d = parts[4] if len(parts) > 4 else "NA"
+                delta = None if d in ("NA", "") else float(d)
+                self.results.append((int(n), name, score, smi, delta))
         except (OSError, ValueError):
             return
         if self.results:
@@ -556,11 +620,12 @@ class App(ttk.Frame):
         try:
             with open(dest, "w", newline="") as fh:
                 w = csv.writer(fh)
-                w.writerow(["rank", "index", "ligand", "score_kcal_mol", "smiles"])
-                for i, (n, name, score, smi) in enumerate(by_score, start=1):
-                    w.writerow([i, n, name, f"{score:.3f}", smi])
-                for n, name, _s, smi in sorted(failures):
-                    w.writerow(["", n, name, "NA", smi])
+                w.writerow(["rank", "index", "ligand", "score_kcal_mol",
+                            "delta_kcal_mol", "smiles"])
+                for i, (n, name, score, smi, delta) in enumerate(by_score, start=1):
+                    w.writerow([i, n, name, f"{score:.3f}", fmt(delta), smi])
+                for n, name, _s, smi, _d in sorted(failures):
+                    w.writerow(["", n, name, "NA", "NA", smi])
         except OSError as e:
             messagebox.showerror("Error", f"Could not export:\n{e}")
             return
@@ -579,13 +644,15 @@ class App(ttk.Frame):
 def main():
     root = tk.Tk()
     root.title(f"OcarinaDocker {VERSION} - virtual screening")
-    root.geometry("1000x680")
-    root.minsize(820, 560)
+    root.geometry("1000x820")
+    root.minsize(820, 700)
     try:
         ttk.Style().theme_use("clam")
     except tk.TclError:
         pass
     app = App(root)
+    if app.logo is not None:
+        root.iconphoto(True, app.logo)
     root.protocol("WM_DELETE_WINDOW", app.on_close)
     root.mainloop()
 
